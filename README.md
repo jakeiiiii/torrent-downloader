@@ -101,6 +101,11 @@ To redraw the icon: `python tools/make_icon.py` (writes `resources/icons/app.ico
   link, and choose where it goes.
 - **Drag and drop** `.torrent` files onto the window.
 - **Command line:** see below.
+- **Clicking magnet links / opening `.torrent` files:** in **Settings**, click **Make Default**.
+  This registers the program for your Windows user (no admin needed). If Windows still has
+  another program chosen, the Default apps page opens so you can pick Torrent Downloader for
+  MAGNET and `.torrent`. These are added to the download folder without a dialog. Click the
+  button again if you move the program.
 - **Watch folder:** turn it on in Settings, or from the tray menu or toolbar. Each `.torrent`
   file dropped into the folder is added and then deleted. A file that can't be added (not a
   valid torrent, still being written, …) stays in the folder, and the reason is logged once.

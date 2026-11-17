@@ -1,4 +1,5 @@
 import os
+import sys
 from PyQt6.QtWidgets import (
     QDialog, QVBoxLayout, QFormLayout, QLineEdit, QSpinBox,
     QPushButton, QFileDialog, QDialogButtonBox, QHBoxLayout, QCheckBox,
@@ -171,6 +172,23 @@ class SettingsDialog(QDialog):
         watch_group.setLayout(watch_form)
         layout.addWidget(watch_group)
 
+        # ---- Windows integration ----
+        if sys.platform == "win32":
+            assoc_group = QGroupBox("Magnet Links and .torrent Files")
+            assoc_layout = QHBoxLayout()
+            self._assoc_status = QLabel()
+            self._assoc_button = QPushButton("Make Default")
+            self._assoc_button.setToolTip(
+                "Opens magnet links and .torrent files with this program (for your Windows\n"
+                "user only). They're added to the download folder without asking.\n"
+                "If you move the program, click this again.")
+            self._assoc_button.clicked.connect(self._make_default)
+            assoc_layout.addWidget(self._assoc_status, 1)
+            assoc_layout.addWidget(self._assoc_button)
+            assoc_group.setLayout(assoc_layout)
+            layout.addWidget(assoc_group)
+            self._show_assoc_status()
+
         # ---- Buttons ----
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
@@ -195,6 +213,44 @@ class SettingsDialog(QDialog):
             self, "Select Folder to Watch", self._watch_edit.text().strip())
         if path:
             self._watch_edit.setText(os.path.normpath(path))
+
+    def _show_assoc_status(self):
+        from app import file_assoc
+        state = file_assoc.status()
+        if all(state.values()):
+            text = "This program opens magnet links and .torrent files."
+        elif not any(state.values()):
+            text = "Another program (or none) opens magnet links and .torrent files."
+        else:
+            mine = " and ".join("magnet links" if k == "magnet" else ".torrent files"
+                                for k, v in state.items() if v)
+            text = f"This program opens {mine} only."
+        self._assoc_status.setText(text)
+
+    def _make_default(self):
+        from app import file_assoc
+        from app.cli_args import log
+        try:
+            state = file_assoc.make_default()
+        except OSError as e:
+            log(f"ERROR file association: {e}")
+            QMessageBox.warning(self, "Make Default", f"Couldn't register the program:\n{e}")
+            return
+        log(f"ASSOCIATE magnet={state['magnet']} torrent={state['.torrent']}")
+        self._show_assoc_status()
+        if not all(state.values()):
+            QMessageBox.information(
+                self, "Make Default",
+                "Windows keeps the program you chose before, so pick Torrent Downloader\n"
+                "on the page that opens now (for MAGNET and .torrent).")
+            file_assoc.open_default_apps_settings()
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        # Back from the Windows Settings page: show the new state.
+        if event.type() == event.Type.ActivationChange and self.isActiveWindow() \
+                and hasattr(self, "_assoc_status"):
+            self._show_assoc_status()
 
     def _on_accept(self):
         watch_dir = self._watch_edit.text().strip()
