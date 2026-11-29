@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   build:
-    runs-on: macos-14   # Apple Silicon (arm64)
+    runs-on: macos-latest   # Apple Silicon (arm64)
     steps:
       - uses: actions/checkout@v4
 
@@ -23,6 +23,11 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
+          # The runner's macOS is newer than our minimum (14), so pip would pick
+          # libtorrent's macOS 15 wheel. Fetch the macOS 14 one explicitly.
+          pip download "libtorrent>=2.0.11,<2.1" --no-deps --only-binary=:all: \
+            --platform macosx_14_0_arm64 --python-version 3.12 -d wheels
+          pip install wheels/libtorrent-*.whl
           pip install -r requirements.txt pyinstaller pillow
           python -c "import libtorrent as lt, platform; print('libtorrent', lt.__version__, platform.machine())"
 
