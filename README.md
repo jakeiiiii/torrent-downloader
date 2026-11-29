@@ -33,6 +33,9 @@ finished files there, never half-downloaded ones.
 - **Light / dark theme** (or follow Windows) and **adjustable text size**.
 - Speed limits, max active downloads, connection limits, magnet links, drag and drop, resume
   after restart.
+- **Crash-safe resume.** After a crash or power loss, every torrent's files are re-checked on
+  the next start, so nothing that didn't reach the disk is counted as downloaded. After a normal
+  Quit they just carry on.
 - On first run, picks up the download folder from BitTorrent/µTorrent if they're installed.
 
 ## Requirements
@@ -112,13 +115,17 @@ To redraw the icon: `python tools/make_icon.py` (writes `resources/icons/app.ico
 
 ### The list
 
-Right-click a torrent for **Pause**, **Resume**, **Open Folder**, **Remove (keep files)** and
-**Remove (delete files)**. The status column shows a progress bar and the state: Downloading,
+Right-click a torrent for **Pause**, **Resume**, **Force Recheck**, **Open Folder**,
+**Remove (keep files)** and **Remove (delete files)**. The status column shows a progress bar and the state: Downloading,
 Seeding, Queued, Paused, Checking, Downloading metadata (magnet links), Moving.
 
 **Remove (delete files)** deletes only what that torrent downloaded. A file another torrent in
 the list maps to the same path is kept, and so is a folder another torrent will download into or
 one that holds files of your own. Files Windows has locked are retried for about 20 seconds.
+
+**Force Recheck** re-reads the torrent's files and checks every piece against the torrent's
+hashes; missing or damaged pieces are downloaded again. Torrents are checked one at a time. You
+normally don't need it: it happens by itself on the first start after a crash or power loss.
 
 ### Where downloads go
 
@@ -192,6 +199,7 @@ Everything is kept in `%APPDATA%\TorrentDownloader\`, not next to the exe:
 | `completed.json` | Finished torrents: name, folder, files and sizes. Used to skip ones you already have. |
 | `resume_data\<hash>.fastresume` | One per torrent in the list, so downloads resume after a restart |
 | `resume_data\<hash>.dest` | Where a torrent in `_incomplete` will move when it's finished |
+| `running` | Exists while the app runs; a normal Quit deletes it. Still there at startup means the last run crashed, so every torrent is re-checked. |
 
 Older versions kept settings in the registry (`HKCU\Software\TorrentDownloader`). They're
 moved into `settings.ini` once, the first time a newer version starts, and the registry key is
@@ -249,6 +257,8 @@ history.
 | `START`, `QUIT`, `SHUTDOWN` | App started (with version and exe path) and quit |
 | `SETTINGS`, `APPEARANCE` | Settings at startup and whenever they change |
 | `RESTORED` | Torrents reloaded from the last session |
+| `UNCLEAN SHUTDOWN` | The last run didn't quit normally; every torrent is re-checked |
+| `RECHECK`, `RECHECKED` | Force Recheck started (by you), and its result: pieces OK and pieces to download again |
 | `ADD`, `ADD ignored` | Torrent added (size, where it downloads, where it goes), or already in the list |
 | `METADATA` | A magnet link's details arrived |
 | `STATE x -> y` | State changes (checking, downloading, seeding, …) |

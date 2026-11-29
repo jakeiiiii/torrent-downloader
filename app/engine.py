@@ -143,6 +143,8 @@ class TorrentEngine(QObject):
         # Logging: stall detection, and tracker errors already logged.
         self._last_progress: dict[str, tuple[int, float]] = {}
         self._stalled: set[str] = set()
+        # Force Recheck in progress: info hash -> seen it in a checking state yet.
+        self._rechecking: dict[str, bool] = {}
         self._tracker_errors_logged: set[tuple] = set()
         self._added_at: dict[str, float] = {}
         self._move_failed: set[str] = set()   # gave up; don't retry every second
@@ -258,9 +260,25 @@ class TorrentEngine(QObject):
         pe.prefer_rc4 = True
         self._session.set_pe_settings(pe)
 
+    def _running_marker(self) -> str:
+        # Exists while the app runs; a clean quit deletes it. Still there at
+        # startup = last run crashed (or Windows went down under it), so the
+        # saved progress may claim pieces that never reached the disk.
+        return os.path.join(os.path.dirname(self._resume_dir), "running")
+
     def start(self):
         log(f"SETTINGS: {self._settings_summary()}")
-        self._restore_resume_data()
+        marker = self._running_marker()
+        unclean = os.path.exists(marker)
+        try:
+            with open(marker, "w", encoding="utf-8") as f:
+                f.write(f"{os.getpid()} {time.strftime('%Y-%m-%d %H:%M:%S')}\n")
+        except OSError as e:
+            log(f"ERROR writing {marker}: {e}")
+        if unclean:
+            log("UNCLEAN SHUTDOWN last time (crash, power loss or killed): "
+                "rechecking every torrent's files")
+        self._restore_resume_data(recheck=unclean)
         # Left empty by an older version, or by a crash before cleanup.
         _remove_incomplete_if_empty(os.path.join(self._settings.download_dir, INCOMPLETE_SUBDIR))
         self._poll_timer.start(POLL_INTERVAL_MS)
@@ -285,6 +303,15 @@ class TorrentEngine(QObject):
             if self._session.wait_for_alert(remaining_ms) is None:
                 break
             outstanding -= self._process_alerts()
+        if outstanding > 0:
+            # Progress not fully saved: leave the marker so next start rechecks.
+            log(f"SHUTDOWN: {outstanding} torrent(s) not saved in time; "
+                "they will be rechecked next start")
+        else:
+            try:
+                os.remove(self._running_marker())
+            except OSError:
+                pass
 
         # Finish any "Remove (delete files)" still waiting on a locked file.
         self._delete_timer.stop()
@@ -376,6 +403,7 @@ class TorrentEngine(QObject):
                 f"{_tag(handle)} at {st.progress * 100:.1f}%, in {st.save_path}")
             self._last_progress.pop(info_hash, None)
             self._stalled.discard(info_hash)
+            self._rechecking.pop(info_hash, None)
             self._added_at.pop(info_hash, None)
             # Not lt.options_t.delete_files: that would also delete files and
             # folders other torrents use. See app/safe_delete.py.
@@ -570,6 +598,50 @@ class TorrentEngine(QObject):
             self._enforce_queue_limit()
             handle.save_resume_data(_RESUME_FLAGS)
 
+    def recheck_torrent(self, info_hash: str):
+        """Re-read the torrent's files from disk and verify every piece
+        against its hash; bad or missing pieces are downloaded again.
+        libtorrent checks one torrent at a time; the rest wait as "checking"."""
+        handle = self._handles.get(info_hash)
+        if not handle or not handle.is_valid():
+            return
+        st = handle.status()
+        if not st.has_metadata:
+            log(f"RECHECK skipped (no metadata yet): {_tag(handle)}")
+            return
+        if info_hash in self._moving:
+            log(f"RECHECK skipped (moving to its destination): {_tag(handle)}")
+            return
+        # A paused torrent is checked too, and stays paused afterwards.
+        log(f"RECHECK (by you): {_tag(handle)} at {st.progress * 100:.1f}%, in {st.save_path}")
+        self._rechecking[info_hash] = False
+        self._stalled.discard(info_hash)
+        self._last_progress.pop(info_hash, None)
+        handle.force_recheck()
+
+    def _track_recheck(self, handle, info_hash: str, st):
+        """Log the result of a Force Recheck once checking ends."""
+        if info_hash not in self._rechecking:
+            return
+        checking = st.state in (lt.torrent_status.states.checking_files,
+                                lt.torrent_status.states.checking_resume_data)
+        if checking:
+            self._rechecking[info_hash] = True
+            return
+        if not self._rechecking[info_hash]:
+            return   # force_recheck() hasn't taken effect yet
+        del self._rechecking[info_hash]
+        if st.total_wanted > 0 and st.total_wanted_done < st.total_wanted:
+            # Something was missing or bad: it downloads again, and gets
+            # "Finished" (and moved/removed, as set) again when done.
+            self._finished_set.discard(info_hash)
+        ti = handle.torrent_file()
+        total = ti.num_pieces() if ti else 0
+        log(f"RECHECKED: {_tag(handle)} {st.progress * 100:.1f}% verified "
+            f"({st.num_pieces} of {total} pieces OK, {total - st.num_pieces} to download again), "
+            f"now {self._state_name(handle, st)}")
+        handle.save_resume_data(_RESUME_FLAGS)
+
     def apply_settings(self):
         log(f"SETTINGS applied: {self._settings_summary()}")
         self._configure_session()
@@ -667,6 +739,7 @@ class TorrentEngine(QObject):
                 state_str = "moving"
 
             self._check_stalled(handle, info_hash, status)
+            self._track_recheck(handle, info_hash, status)
 
             total_size = status.total_wanted
             downloaded = status.total_wanted_done
@@ -759,6 +832,10 @@ class TorrentEngine(QObject):
             elif isinstance(alert, lt.metadata_failed_alert):
                 log(f"ERROR metadata: {_tag(alert.handle)}: {alert.message()}")
             elif isinstance(alert, lt.state_changed_alert):
+                # A small recheck can start and end between two polls.
+                ih = str(alert.handle.info_hash())
+                if ih in self._rechecking and _STATE_MAP.get(alert.state) == "checking":
+                    self._rechecking[ih] = True
                 if _STATE_MAP.get(alert.prev_state) == _STATE_MAP.get(alert.state):
                     continue   # e.g. finished -> seeding: both "seeding"
                 log(f"STATE {_STATE_MAP.get(alert.prev_state, alert.prev_state)} -> "
@@ -814,7 +891,9 @@ class TorrentEngine(QObject):
                 requested += 1
         return requested
 
-    def _restore_resume_data(self):
+    def _restore_resume_data(self, recheck: bool = False):
+        """recheck: forget which pieces the saved progress says are done, so
+        libtorrent hash-checks the files on disk before downloading."""
         if not os.path.isdir(self._resume_dir):
             return
         for filename in os.listdir(self._resume_dir):
@@ -827,9 +906,16 @@ class TorrentEngine(QObject):
                 # Flags (paused / auto_managed) come from the resume data,
                 # so torrents the user paused stay paused.
                 params = lt.read_resume_data(data)
+                if recheck and params.ti is not None:
+                    params.have_pieces = []
+                    params.verified_pieces = []
+                    params.unfinished_pieces = {}
+                    params.flags &= ~lt.torrent_flags.seed_mode
                 handle = self._session.add_torrent(params)
                 info_hash = str(handle.info_hash())
                 self._handles[info_hash] = handle
+                if recheck and params.ti is not None:
+                    self._rechecking[info_hash] = False   # logs RECHECKED when done
             except Exception as e:
                 log(f"ERROR restoring {filename} (torrent not loaded): {e}")
                 continue

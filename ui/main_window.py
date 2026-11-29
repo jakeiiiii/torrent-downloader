@@ -215,6 +215,10 @@ class MainWindow(QMainWindow):
         for ih in hashes:
             self._engine.resume_torrent(ih)
 
+    def _recheck(self, hashes):
+        for ih in hashes:
+            self._engine.recheck_torrent(ih)
+
     def on_remove(self):
         hashes = self.selected_info_hashes()
         if not hashes:
@@ -247,6 +251,7 @@ class MainWindow(QMainWindow):
         menu = QMenu(self)
         menu.addAction("Pause", lambda: self._pause(hashes))
         menu.addAction("Resume", lambda: self._resume(hashes))
+        menu.addAction("Force Recheck", lambda: self._recheck(hashes))
         menu.addSeparator()
         open_act = menu.addAction("Open Folder", lambda: self._open_folder(hashes[0]))
         open_act.setEnabled(len(hashes) == 1)
