@@ -5,11 +5,14 @@ style draws itself light or dark; "system" follows the Windows setting, live.
 Text size sets the application font; widgets that don't set their own font
 pick it up immediately.
 """
+import sys
+
 from PyQt6.QtCore import QObject, Qt, pyqtSignal
 from PyQt6.QtGui import QFont
 from app.cli_args import log
 
-THEMES = {"system": "Same as Windows", "light": "Light", "dark": "Dark"}
+THEMES = {"system": "Same as macOS" if sys.platform == "darwin" else "Same as Windows",
+          "light": "Light", "dark": "Dark"}
 FONT_MIN, FONT_MAX = 7, 28
 
 _SCHEMES = {"light": Qt.ColorScheme.Light, "dark": Qt.ColorScheme.Dark}

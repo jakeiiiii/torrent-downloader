@@ -35,7 +35,8 @@ def collect_args(args: list[str]) -> tuple[list[dict], list[str]]:
 
 
 def log_path() -> str:
-    base = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "TorrentDownloader")
+    from app.paths import data_dir
+    base = data_dir()
     os.makedirs(base, exist_ok=True)
     return os.path.join(base, "cli.log")
 

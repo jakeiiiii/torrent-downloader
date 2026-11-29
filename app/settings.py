@@ -36,6 +36,8 @@ def _bdecode(data: bytes, i: int = 0):
 def bittorrent_download_dir() -> str | None:
     """BitTorrent/uTorrent's "put new downloads in" folder, if it's set and exists."""
     appdata = os.environ.get("APPDATA", "")
+    if sys.platform != "win32" or not appdata:
+        return None
     for client in ("bittorrent", "uTorrent"):
         path = os.path.join(appdata, client, "settings.dat")
         try:
@@ -52,8 +54,8 @@ def bittorrent_download_dir() -> str | None:
 
 
 def default_settings_path() -> str:
-    base = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "TorrentDownloader")
-    return os.path.join(base, "settings.ini")
+    from app.paths import data_dir
+    return os.path.join(data_dir(), "settings.ini")
 
 
 def _registry_key_exists(org: str, app: str) -> bool:

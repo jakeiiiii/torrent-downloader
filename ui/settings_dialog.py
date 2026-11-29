@@ -172,8 +172,8 @@ class SettingsDialog(QDialog):
         watch_group.setLayout(watch_form)
         layout.addWidget(watch_group)
 
-        # ---- Windows integration ----
-        if sys.platform == "win32":
+        # ---- Windows / macOS integration ----
+        if sys.platform in ("win32", "darwin"):
             assoc_group = QGroupBox("Magnet Links and .torrent Files")
             assoc_layout = QHBoxLayout()
             self._assoc_status = QLabel()
@@ -181,7 +181,9 @@ class SettingsDialog(QDialog):
             self._assoc_button.setToolTip(
                 "Opens magnet links and .torrent files with this program (for your Windows\n"
                 "user only). They're added to the download folder without asking.\n"
-                "If you move the program, click this again.")
+                "If you move the program, click this again." if sys.platform == "win32" else
+                "Opens magnet links and .torrent files with this app (for your Mac user\n"
+                "only). They're added to the download folder without asking.")
             self._assoc_button.clicked.connect(self._make_default)
             assoc_layout.addWidget(self._assoc_status, 1)
             assoc_layout.addWidget(self._assoc_button)
@@ -238,7 +240,12 @@ class SettingsDialog(QDialog):
             return
         log(f"ASSOCIATE magnet={state['magnet']} torrent={state['.torrent']}")
         self._show_assoc_status()
-        if not all(state.values()):
+        if not all(state.values()) and sys.platform == "darwin":
+            QMessageBox.information(
+                self, "Make Default",
+                "macOS didn't accept the change. Move Torrent Downloader to the\n"
+                "Applications folder, open it from there, and try again.")
+        elif not all(state.values()):
             QMessageBox.information(
                 self, "Make Default",
                 "Windows keeps the program you chose before, so pick Torrent Downloader\n"

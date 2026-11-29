@@ -1,5 +1,4 @@
 import os
-import subprocess
 from PyQt6.QtWidgets import (
     QMainWindow, QTableView, QToolBar, QStatusBar, QHeaderView, QMessageBox, QMenu,
     QLabel,
@@ -263,7 +262,8 @@ class MainWindow(QMainWindow):
     def _open_folder(self, info_hash: str):
         item = self._source_model.item_by_hash(info_hash)
         if item and os.path.isdir(item.save_path):
-            subprocess.Popen(["explorer", os.path.normpath(item.save_path)])
+            from app.paths import open_in_file_manager
+            open_in_file_manager(item.save_path)
 
     def _remove(self, hashes, delete_files: bool):
         for ih in hashes:

@@ -169,10 +169,8 @@ class TorrentEngine(QObject):
         self._delete_timer.setInterval(DELETE_RETRY_MS)
         self._delete_timer.timeout.connect(self._run_pending_deletes)
 
-        self._resume_dir = os.path.join(
-            os.environ.get("APPDATA", os.path.expanduser("~")),
-            "TorrentDownloader", RESUME_DATA_DIR,
-        )
+        from app.paths import data_dir
+        self._resume_dir = os.path.join(data_dir(), RESUME_DATA_DIR)
         os.makedirs(self._resume_dir, exist_ok=True)
 
         # Every torrent that finished, kept after it leaves the list, so the

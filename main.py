@@ -127,6 +127,30 @@ def main():
 
     server.handler = handle_request
 
+    # macOS hands magnet links and .torrent files to the app as open events
+    # (also the one that launched it), never on the command line.
+    if sys.platform == "darwin":
+        from PyQt6.QtCore import QEvent, QObject
+
+        class OpenEvents(QObject):
+            def eventFilter(self, obj, event):
+                if event.type() != QEvent.Type.FileOpen:
+                    return False
+                url = event.url()
+                if url.scheme().lower() == "magnet":
+                    found, errors = [{"kind": "magnet",
+                                      "uri": bytes(url.toEncoded()).decode("ascii")}], []
+                else:
+                    found, errors = collect_args([event.file()])
+                for e in errors:
+                    log(f"ERROR {e}")
+                if found:
+                    handle_request(found, show=False)
+                return True
+
+        open_events = OpenEvents(app)
+        app.installEventFilter(open_events)
+
     # --- Watch folder ---
     from app.folder_watcher import FolderWatcher
     watcher = FolderWatcher(engine, settings)

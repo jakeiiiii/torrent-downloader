@@ -1,6 +1,8 @@
 APP_NAME = "TorrentDownloader"
 APP_VERSION = "0.1.0"
 ORG_NAME = "TorrentDownloader"
+BUNDLE_ID = "org.torrentdownloader.TorrentDownloader"   # macOS app bundle (build.spec)
+TORRENT_UTI = "org.bittorrent.torrent"                   # macOS type for .torrent files
 POLL_INTERVAL_MS = 1000
 DEFAULT_PORT_START = 6881
 DEFAULT_PORT_END = 6891

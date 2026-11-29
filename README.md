@@ -1,6 +1,7 @@
 # Torrent Downloader
 
-A small BitTorrent client for Windows that lives in the system tray. It's built on
+A small BitTorrent client for Windows that lives in the system tray, also available for Macs with
+Apple Silicon ([macOS](#macos-apple-silicon)), where it lives in the menu bar. It's built on
 [libtorrent](https://www.libtorrent.org/) (the engine behind qBittorrent and Deluge) and PyQt6.
 
 It's meant to be left running in the background: drop `.torrent` files into a watch folder or
@@ -96,6 +97,37 @@ replacing the folder doesn't lose anything (quit the app first).
 
 To redraw the icon: `python tools/make_icon.py` (writes `resources/icons/app.ico`).
 
+## macOS (Apple Silicon)
+
+Needs macOS 14 (Sonoma) or newer on an Apple Silicon Mac (M1 or later). Intel Macs aren't
+supported.
+
+**Download:** every push to `main` is built by GitHub Actions
+([`.github/workflows/macos.yml`](.github/workflows/macos.yml)). Download
+`TorrentDownloader-macos-arm64.dmg` from the latest run's artifacts (or from a release, for
+`v*` tags), open it, and drag **TorrentDownloader** to **Applications**.
+
+The app isn't signed with an Apple Developer ID, so macOS blocks it the first time. Open it once
+anyway: try to open it, then go to **System Settings → Privacy & Security** and click
+**Open Anyway**. After that it opens normally.
+
+**How it differs from Windows:**
+
+- It lives in the **menu bar** (no Dock icon). Closing the window keeps it running; **Quit** in
+  the menu bar menu exits.
+- Data is in `~/Library/Application Support/TorrentDownloader/` instead of `%APPDATA%`.
+- **Make Default** in Settings asks macOS to open magnet links and `.torrent` files with this
+  app. It must be run from the app in Applications, not from source.
+- There's no BitTorrent download folder to pick up; the first download folder is `~/Downloads`.
+
+**Build it yourself** (on an Apple Silicon Mac; no OpenSSL step needed):
+
+```bash
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt pyinstaller pillow
+pyinstaller --noconfirm build.spec      # -> dist/TorrentDownloader.app
+```
+
 ## Using it
 
 ### Adding torrents
@@ -190,7 +222,8 @@ Exit codes of a launch that hands torrents to the running copy:
 
 ## Files
 
-Everything is kept in `%APPDATA%\TorrentDownloader\`, not next to the exe:
+Everything is kept in `%APPDATA%\TorrentDownloader\` (Mac: `~/Library/Application Support/TorrentDownloader/`),
+not next to the exe:
 
 | File | What it is |
 |---|---|
@@ -288,7 +321,8 @@ history.
   for example a file Windows has locked.
 - **Run a second, separate copy** (for testing): set `TORRENTDOWNLOADER_INSTANCE=test` (its own
   single-instance lock) and `TORRENTDOWNLOADER_SETTINGS=C:\path\to\other.ini` (its own settings;
-  no registry migration).
+  no registry migration). `TORRENTDOWNLOADER_DATA=C:\path\to\folder` also moves the log and
+  resume data.
 
 ## Project layout
 
@@ -303,6 +337,8 @@ app/
   safe_delete.py        "Remove (delete files)" without touching other torrents' files
   models.py             Torrent list data for the table
   constants.py          Version, defaults
+  paths.py              Data folder per OS; opening a folder in Explorer/Finder
+  file_assoc.py         "Make Default" for magnet links and .torrent files (Windows, macOS)
 ui/
   main_window.py        Main window, toolbar, View menu, right-click menu
   settings_dialog.py    Settings
@@ -311,7 +347,8 @@ ui/
   appearance.py         Theme and text size
   delegates.py          Progress bar in the status column
 tools/make_icon.py      Draws the app icon
-build.spec              PyInstaller build
+build.spec              PyInstaller build (Windows folder build, macOS .app)
+.github/workflows/      macOS build, smoke test and .dmg
 ```
 
 ## License

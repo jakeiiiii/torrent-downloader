@@ -1,13 +1,19 @@
 """Make this app the handler for magnet: links and .torrent files (per user, no admin).
 
-Writes HKCU\\Software\\Classes entries plus a RegisteredApplications entry, so
-the app also appears in Windows Settings -> Default apps. Windows doesn't let
-programs set the user's choice directly: if another app (e.g. BitTorrent) was
-chosen before, `make_default()` reports that, and the caller opens the Default
-apps page so the user picks this app there.
+Windows: writes HKCU\\Software\\Classes entries plus a RegisteredApplications
+entry, so the app also appears in Windows Settings -> Default apps. Windows
+doesn't let programs set the user's choice directly: if another app (e.g.
+BitTorrent) was chosen before, `make_default()` reports that, and the caller
+opens the Default apps page so the user picks this app there.
+
+macOS: the app bundle's Info.plist declares magnet: and .torrent (build.spec);
+`make_default()` asks LaunchServices to make this bundle their default handler.
+Only works from the built TorrentDownloader.app, not from source.
 """
 import os
 import sys
+
+from app.constants import BUNDLE_ID, TORRENT_UTI
 
 APP_LABEL = "Torrent Downloader"
 MAGNET_PROGID = "TorrentDownloader.Magnet"
@@ -76,6 +82,8 @@ def _notify_shell():
 
 def status() -> dict[str, bool]:
     """{'magnet': bool, '.torrent': bool}: True when this copy of the app opens them."""
+    if sys.platform == "darwin":
+        return _mac_status()
     if sys.platform != "win32":
         return {"magnet": False, ".torrent": False}
     command, _ = launch_command()
@@ -100,6 +108,8 @@ def status() -> dict[str, bool]:
 def make_default() -> dict[str, bool]:
     """Register the app for magnet: and .torrent and return status() afterwards.
     A False in the result means another app is still the user's choice in Windows."""
+    if sys.platform == "darwin":
+        return _mac_make_default()
     command, icon = launch_command()
     _write_progid(MAGNET_PROGID, "Magnet link", command, icon, url=True)
     _write_progid(TORRENT_PROGID, "Torrent file", command, icon, url=False)
@@ -125,4 +135,79 @@ def make_default() -> dict[str, bool]:
 
 
 def open_default_apps_settings():
-    os.startfile(SETTINGS_URI)
+    if sys.platform == "win32":
+        os.startfile(SETTINGS_URI)
+
+
+# --- macOS (LaunchServices through ctypes; no extra packages) ---
+_UTF8 = 0x08000100        # kCFStringEncodingUTF8
+_ROLES_ALL = 0xFFFFFFFF   # kLSRolesAll
+
+
+def _mac_libs():
+    import ctypes
+    from ctypes import c_void_p, c_char_p, c_uint32, c_long, c_int32, c_bool
+    cf = ctypes.cdll.LoadLibrary(
+        "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+    ls = ctypes.cdll.LoadLibrary(
+        "/System/Library/Frameworks/CoreServices.framework/CoreServices")
+    cf.CFStringCreateWithCString.restype = c_void_p
+    cf.CFStringCreateWithCString.argtypes = [c_void_p, c_char_p, c_uint32]
+    cf.CFStringGetCString.restype = c_bool
+    cf.CFStringGetCString.argtypes = [c_void_p, c_char_p, c_long, c_uint32]
+    cf.CFRelease.argtypes = [c_void_p]
+    ls.LSCopyDefaultHandlerForURLScheme.restype = c_void_p
+    ls.LSCopyDefaultHandlerForURLScheme.argtypes = [c_void_p]
+    ls.LSSetDefaultHandlerForURLScheme.restype = c_int32
+    ls.LSSetDefaultHandlerForURLScheme.argtypes = [c_void_p, c_void_p]
+    ls.LSCopyDefaultRoleHandlerForContentType.restype = c_void_p
+    ls.LSCopyDefaultRoleHandlerForContentType.argtypes = [c_void_p, c_uint32]
+    ls.LSSetDefaultRoleHandlerForContentType.restype = c_int32
+    ls.LSSetDefaultRoleHandlerForContentType.argtypes = [c_void_p, c_uint32, c_void_p]
+    return cf, ls
+
+
+def _cfstr(cf, s: str):
+    return cf.CFStringCreateWithCString(None, s.encode("utf-8"), _UTF8)
+
+
+def _pystr(cf, ref) -> str | None:
+    import ctypes
+    if not ref:
+        return None
+    buf = ctypes.create_string_buffer(1024)
+    ok = cf.CFStringGetCString(ref, buf, len(buf), _UTF8)
+    cf.CFRelease(ref)
+    return buf.value.decode("utf-8") if ok else None
+
+
+def _mac_status() -> dict[str, bool]:
+    try:
+        cf, ls = _mac_libs()
+        scheme, uti = _cfstr(cf, "magnet"), _cfstr(cf, TORRENT_UTI)
+        magnet = _pystr(cf, ls.LSCopyDefaultHandlerForURLScheme(scheme))
+        torrent = _pystr(cf, ls.LSCopyDefaultRoleHandlerForContentType(uti, _ROLES_ALL))
+        cf.CFRelease(scheme)
+        cf.CFRelease(uti)
+    except (OSError, AttributeError):
+        return {"magnet": False, ".torrent": False}
+    ours = BUNDLE_ID.lower()
+    return {"magnet": (magnet or "").lower() == ours,
+            ".torrent": (torrent or "").lower() == ours}
+
+
+def _mac_make_default() -> dict[str, bool]:
+    if not getattr(sys, "frozen", False):
+        raise OSError("run the built TorrentDownloader.app to make it the default "
+                      "(macOS registers app bundles, not scripts)")
+    cf, ls = _mac_libs()
+    bundle, scheme, uti = _cfstr(cf, BUNDLE_ID), _cfstr(cf, "magnet"), _cfstr(cf, TORRENT_UTI)
+    try:
+        err1 = ls.LSSetDefaultHandlerForURLScheme(scheme, bundle)
+        err2 = ls.LSSetDefaultRoleHandlerForContentType(uti, _ROLES_ALL, bundle)
+    finally:
+        for ref in (bundle, scheme, uti):
+            cf.CFRelease(ref)
+    if err1 or err2:
+        raise OSError(f"LaunchServices refused (magnet {err1}, .torrent {err2})")
+    return _mac_status()
