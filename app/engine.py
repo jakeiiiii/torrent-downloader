@@ -4,7 +4,7 @@ import time
 import libtorrent as lt
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from app.constants import POLL_INTERVAL_MS, RESUME_DATA_DIR, RESUME_SAVE_INTERVAL_MS
-from app.models import TorrentItem
+from app.models import TorrentItem, PRIORITY_HIGH, PRIORITY_NORMAL, PRIORITY_LOW, PRIORITY_NAMES
 from app import safe_delete
 from app.cli_args import log
 from app.settings import INCOMPLETE_SUBDIR
@@ -56,6 +56,11 @@ def _duration(seconds: float) -> str:
         return f"{seconds // 60} min"
     return f"{seconds // 3600} h {seconds % 3600 // 60} min"
 COMPLETED_FILE = "completed.json"   # beside resume_data\
+QUEUE_FILE = "queue.json"           # list order and priorities
+AUTO_MANAGE_INTERVAL_S = 5          # how often libtorrent starts/stops queued torrents
+# A torrent just added waits a moment even when there's room for it; only one
+# still waiting after this long makes lower-priority torrents pause.
+QUEUE_WAIT_S = 2 * AUTO_MANAGE_INTERVAL_S
 
 
 def _same_path(a: str, b: str) -> bool:
@@ -126,7 +131,11 @@ class TorrentEngine(QObject):
     def __init__(self, settings):
         super().__init__()
         self._settings = settings
+        # In list order, which is also the download order (see _manage_queue).
         self._handles: dict[str, lt.torrent_handle] = {}
+        self._priority: dict[str, int] = {}   # not in here = normal
+        self._held: set[str] = set()   # paused by us while higher-priority ones wait
+        self._waiting_since: dict[int, float] = {}   # priority -> since when one waits
         self._finished_set: set[str] = set()
         # Unfinished torrents download into an "incomplete" folder and move to
         # their destination when done, so anything in the download folder is
@@ -176,6 +185,7 @@ class TorrentEngine(QObject):
         # Every torrent that finished, kept after it leaves the list, so the
         # same torrent added again isn't downloaded a second time while its
         # files are still there. info hash -> {name, path, files: [[rel, size]]}
+        self._queue_path = os.path.join(os.path.dirname(self._resume_dir), QUEUE_FILE)
         self._completed_path = os.path.join(os.path.dirname(self._resume_dir), COMPLETED_FILE)
         try:
             with open(self._completed_path, encoding="utf-8") as f:
@@ -192,6 +202,8 @@ class TorrentEngine(QObject):
             "enable_lsd": True,                  # local service discovery (LAN peers)
             "announce_to_all_tiers": True,        # query all tracker tiers, not just tier 0
             "announce_to_all_trackers": True,      # query every tracker in every tier
+
+            "auto_manage_interval": AUTO_MANAGE_INTERVAL_S,  # react quickly to queue changes (default 30)
 
             # --- Connection tuning ---
             "connections_limit": self._settings.connections_limit,  # global max connections (default 200)
@@ -385,6 +397,7 @@ class TorrentEngine(QObject):
         handle.set_max_uploads(max(4, self._settings.connections_per_torrent // 10))
 
         self._handles[info_hash] = handle
+        self._save_queue()
         self._added_at[info_hash] = time.monotonic()
         self._enforce_queue_limit()
         # Persist right away so a crash or quit before the next periodic
@@ -403,6 +416,9 @@ class TorrentEngine(QObject):
             self._stalled.discard(info_hash)
             self._rechecking.pop(info_hash, None)
             self._added_at.pop(info_hash, None)
+            self._priority.pop(info_hash, None)
+            self._held.discard(info_hash)
+            self._save_queue()
             # Not lt.options_t.delete_files: that would also delete files and
             # folders other torrents use. See app/safe_delete.py.
             job = safe_delete.plan(handle, info_hash) if delete_files else None
@@ -582,6 +598,7 @@ class TorrentEngine(QObject):
         handle = self._handles.get(info_hash)
         if handle:
             log(f"PAUSE (by you): {_tag(handle)}")
+            self._held.discard(info_hash)
             # Leave auto-management first, otherwise the queue can resume it.
             handle.unset_flags(lt.torrent_flags.auto_managed)
             handle.pause()
@@ -590,11 +607,134 @@ class TorrentEngine(QObject):
     def resume_torrent(self, info_hash: str):
         handle = self._handles.get(info_hash)
         if handle:
+            if info_hash in self._held:
+                log(f"RESUME (by you): {_tag(handle)} still waits for "
+                    "higher-priority torrents in the queue")
+                return
             log(f"RESUME (by you): {_tag(handle)}")
             handle.set_flags(lt.torrent_flags.auto_managed)
             handle.resume()
             self._enforce_queue_limit()
             handle.save_resume_data(_RESUME_FLAGS)
+
+    # --- download order and priority ---
+    def move_torrents(self, info_hashes: list[str], where: str):
+        """Move torrents in the list, which is the order they download in.
+        where: "up", "down", "top" or "bottom"."""
+        chosen = {ih for ih in info_hashes if ih in self._handles}
+        old = list(self._handles)
+        order = list(old)
+        if where in ("top", "bottom"):
+            picked = [ih for ih in order if ih in chosen]
+            rest = [ih for ih in order if ih not in chosen]
+            order = picked + rest if where == "top" else rest + picked
+        else:
+            # Each one steps past its unselected neighbor, so a selected block
+            # stays together and stops at the end of the list.
+            if where == "down":
+                order.reverse()
+            for i in range(1, len(order)):
+                if order[i] in chosen and order[i - 1] not in chosen:
+                    order[i - 1], order[i] = order[i], order[i - 1]
+            if where == "down":
+                order.reverse()
+        if order == old:
+            return
+        self._handles = {ih: self._handles[ih] for ih in order}
+        for n, ih in enumerate(order, 1):
+            if ih in chosen:
+                log(f"QUEUE moved {where} (by you): {_tag(self._handles[ih])} is now #{n}")
+        self._save_queue()
+        self._poll()   # show it right away
+
+    def set_priority(self, info_hashes: list[str], priority: int):
+        """PRIORITY_HIGH / NORMAL / LOW. A torrent downloads only while no
+        torrent of a higher priority is waiting in the queue."""
+        for ih in info_hashes:
+            handle = self._handles.get(ih)
+            if handle and self._prio(ih) != priority:
+                self._priority[ih] = priority
+                log(f"PRIORITY {PRIORITY_NAMES[priority].lower()} (by you): {_tag(handle)}")
+        self._save_queue()
+        self._poll()
+
+    def _prio(self, info_hash: str) -> int:
+        return self._priority.get(info_hash, PRIORITY_NORMAL)
+
+    def _save_queue(self):
+        tmp = self._queue_path + ".tmp"
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({"order": list(self._handles),
+                           "priority": {ih: PRIORITY_NAMES[p] for ih, p in self._priority.items()
+                                        if p != PRIORITY_NORMAL}}, f, indent=1)
+            os.replace(tmp, self._queue_path)
+        except OSError as e:
+            log(f"couldn't save {QUEUE_FILE}: {e}")
+
+    def _load_queue(self):
+        """Put the restored torrents back in their order, ones not in the file last."""
+        try:
+            with open(self._queue_path, encoding="utf-8") as f:
+                saved = json.load(f)
+            place = {ih: n for n, ih in enumerate(saved["order"])}
+            values = {name: p for p, name in PRIORITY_NAMES.items()}
+            self._priority = {ih: values[name] for ih, name in saved["priority"].items()
+                              if ih in self._handles}
+        except FileNotFoundError:
+            return
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+            log(f"couldn't read {QUEUE_FILE}: {e}")
+            return
+        self._handles = dict(sorted(self._handles.items(),
+                                    key=lambda kv: place.get(kv[0], len(place))))
+
+    def _manage_queue(self, statuses: dict):
+        """Keep libtorrent's queue in list order within high, normal, low
+        priority, and pause torrents while one of a higher priority waits.
+
+        Queue order alone isn't enough for that: libtorrent lets torrents that
+        are barely transferring run without counting them as active, so a slow
+        low-priority one would keep going while others wait."""
+        unfinished = [ih for ih, st in statuses.items() if st.queue_position >= 0]
+        wanted = sorted(unfinished, key=self._prio, reverse=True)   # keeps list order
+        if wanted != sorted(unfinished, key=lambda ih: statuses[ih].queue_position):
+            for ih in wanted:
+                self._handles[ih].queue_position_bottom()
+
+        downloading = (lt.torrent_status.states.downloading,
+                       lt.torrent_status.states.downloading_metadata)
+
+        def in_queue(ih):
+            """Unfinished, and not paused by the user, checking or failed."""
+            st = statuses[ih]
+            return (st.state in downloading and st.errc.value() == 0
+                    and bool(st.flags & lt.torrent_flags.auto_managed))
+
+        now = time.monotonic()
+        # Held ones are waiting too: a held normal one keeps low ones held.
+        waiting = {self._prio(ih) for ih in statuses
+                   if ih in self._held or (statuses[ih].paused and in_queue(ih))}
+        self._waiting_since = {p: self._waiting_since.get(p, now) for p in waiting}
+        hold_below = max((p for p, since in self._waiting_since.items()
+                          if now - since >= QUEUE_WAIT_S), default=PRIORITY_LOW)
+        release_from = max(waiting, default=PRIORITY_LOW)
+
+        for ih in statuses:
+            if self._prio(ih) < hold_below and ih not in self._held and in_queue(ih):
+                # Out of auto-management, or libtorrent would resume it.
+                # Saved resume data doesn't show this (_process_alerts).
+                self._held.add(ih)
+                self._handles[ih].unset_flags(lt.torrent_flags.auto_managed)
+                self._handles[ih].pause()
+                log(f"HELD (higher-priority torrents are waiting): {_tag(self._handles[ih])}")
+        for ih in list(self._held):
+            if ih in statuses and (self._prio(ih) >= release_from or statuses[ih].is_finished):
+                self._held.discard(ih)
+                # Back in the queue; libtorrent starts it when there's room.
+                self._handles[ih].set_flags(lt.torrent_flags.auto_managed)
+                self._handles[ih].save_resume_data(_RESUME_FLAGS)
+                log(f"RELEASED (back in the queue): {_tag(self._handles[ih])}")
 
     def recheck_torrent(self, info_hash: str):
         """Re-read the torrent's files from disk and verify every piece
@@ -696,8 +836,9 @@ class TorrentEngine(QObject):
                 f"{st.progress * 100:.1f}%, {st.num_seeds} seeds / {st.num_peers} peers connected, "
                 f"{st.list_seeds} seeds / {st.list_peers} peers known")
 
-    @staticmethod
-    def _state_name(handle, st) -> str:
+    def _state_name(self, handle, st) -> str:
+        if str(handle.info_hash()) in self._held and not st.is_finished:
+            return "queued (held)"
         if not handle.flags() & lt.torrent_flags.auto_managed and handle.flags() & lt.torrent_flags.paused:
             return "paused"
         if st.paused and st.state == lt.torrent_status.states.downloading:
@@ -716,10 +857,11 @@ class TorrentEngine(QObject):
         self._process_alerts()
         items = []
         to_remove = []
+        statuses = {}
         for info_hash, handle in list(self._handles.items()):
             if not handle.is_valid():
                 continue
-            status = handle.status()
+            status = statuses[info_hash] = handle.status()
             name = status.name or "Fetching metadata..."
             state_str = _STATE_MAP.get(status.state, "unknown")
 
@@ -732,6 +874,9 @@ class TorrentEngine(QObject):
             if status.paused and (handle.flags() & lt.torrent_flags.auto_managed):
                 if status.state == lt.torrent_status.states.downloading:
                     state_str = "queued"
+
+            if info_hash in self._held and state_str == "paused":
+                state_str = "queued"
 
             if info_hash in self._moving:
                 state_str = "moving"
@@ -760,6 +905,7 @@ class TorrentEngine(QObject):
                 state=state_str,
                 eta_seconds=eta,
                 save_path=status.save_path,
+                priority=self._prio(info_hash),
             ))
 
             complete = (
@@ -792,6 +938,8 @@ class TorrentEngine(QObject):
             if complete and getattr(self._settings, "remove_on_complete", False):
                 to_remove.append((info_hash, name))
 
+        self._manage_queue(statuses)
+
         for info_hash, name in to_remove:
             self.remove_torrent(info_hash, delete_files=False, why="complete")
         if to_remove:
@@ -811,7 +959,12 @@ class TorrentEngine(QObject):
                 # A save can land after the torrent was removed; don't resurrect it.
                 if info_hash not in self._handles:
                     continue
-                data = lt.write_resume_data_buf(alert.params)
+                params = alert.params
+                if info_hash in self._held:
+                    # Paused by us, not by the user: it's in the queue again
+                    # after a restart.
+                    params.flags |= lt.torrent_flags.auto_managed
+                data = lt.write_resume_data_buf(params)
                 path = os.path.join(self._resume_dir, f"{info_hash}.fastresume")
                 # Write-then-rename so a crash mid-write can't corrupt the file.
                 tmp_path = path + ".tmp"
@@ -925,5 +1078,10 @@ class TorrentEngine(QObject):
             st = handle.status()
             log(f"RESTORED: {_tag(handle)} {self._state_name(handle, st)} "
                 f"{st.progress * 100:.1f}% in {st.save_path}")
-        log(f"RESTORED {len(self._handles)} torrent(s)")
+        self._load_queue()
+        counts = "".join(f", {list(self._priority.values()).count(p)} {PRIORITY_NAMES[p].lower()} priority"
+                         for p in (PRIORITY_HIGH, PRIORITY_LOW) if p in self._priority.values())
+        log(f"RESTORED {len(self._handles)} torrent(s){counts}")
+        # Before libtorrent starts any: it queued them in the order they loaded.
+        self._manage_queue({ih: h.status() for ih, h in self._handles.items()})
         self._enforce_queue_limit()

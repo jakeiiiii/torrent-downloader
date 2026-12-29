@@ -1,6 +1,9 @@
 from dataclasses import dataclass
 from PyQt6.QtCore import Qt, QAbstractTableModel, QModelIndex
 
+PRIORITY_LOW, PRIORITY_NORMAL, PRIORITY_HIGH = -1, 0, 1
+PRIORITY_NAMES = {PRIORITY_HIGH: "High", PRIORITY_NORMAL: "Normal", PRIORITY_LOW: "Low"}
+
 
 @dataclass
 class TorrentItem:
@@ -16,6 +19,7 @@ class TorrentItem:
     state: str               # "downloading", "seeding", "paused", "checking", "queued", "metadata"
     eta_seconds: int         # -1 if unknown
     save_path: str
+    priority: int = PRIORITY_NORMAL
 
 
 def format_size(b: int) -> str:
@@ -68,9 +72,9 @@ def _status_text(item: TorrentItem) -> str:
 
 
 # Column layout matching BitTorrent:
-#   #  |  Name  |  Size  |  Status  |  Down Speed  |  Up Speed  |  ETA  |  Seeds/Peers
+#   #  |  Name  |  Size  |  Status  |  Priority  |  Down Speed  |  Up Speed  |  ETA  |  Seeds/Peers
 COLUMNS = [
-    "#", "Name", "Size", "Status",
+    "#", "Name", "Size", "Status", "Priority",
     "Down Speed", "Up Speed", "ETA", "Seeds/Peers",
 ]
 
@@ -78,10 +82,11 @@ COL_NUM = 0
 COL_NAME = 1
 COL_SIZE = 2
 COL_STATUS = 3
-COL_DOWN = 4
-COL_UP = 5
-COL_ETA = 6
-COL_SEEDS_PEERS = 7
+COL_PRIORITY = 4
+COL_DOWN = 5
+COL_UP = 6
+COL_ETA = 7
+COL_SEEDS_PEERS = 8
 
 SORT_ROLE = Qt.ItemDataRole.UserRole + 1
 
@@ -93,8 +98,7 @@ class TorrentListModel(QAbstractTableModel):
 
     def refresh(self, items: list[TorrentItem]):
         """Update rows in place so the view keeps its selection and scroll
-        position. A full reset (which clears selection) only happens if the
-        existing rows were reordered, which the engine never does."""
+        position, also when they were moved up or down."""
         old_ids = [i.info_hash for i in self._items]
         new_ids = [i.info_hash for i in items]
         new_set = set(new_ids)
@@ -107,7 +111,21 @@ class TorrentListModel(QAbstractTableModel):
                 del old_ids[row]
                 self.endRemoveRows()
 
-        # 2. Surviving rows must be a prefix of the new list, in order.
+        # 2. Reorder surviving rows; the selection follows its torrents.
+        old_set = set(old_ids)
+        surviving = [ih for ih in new_ids if ih in old_set]
+        if surviving != old_ids:
+            self.layoutAboutToBeChanged.emit()
+            row_of = {ih: row for row, ih in enumerate(surviving)}
+            before = self.persistentIndexList()
+            after = [self.index(row_of[old_ids[i.row()]], i.column()) for i in before]
+            by_id = {i.info_hash: i for i in self._items}
+            self._items = [by_id[ih] for ih in surviving]
+            self.changePersistentIndexList(before, after)
+            old_ids = surviving
+            self.layoutChanged.emit()
+
+        # New rows only ever come after the existing ones; if not, start over.
         if new_ids[:len(old_ids)] != old_ids:
             self.beginResetModel()
             self._items = list(items)
@@ -166,6 +184,8 @@ class TorrentListModel(QAbstractTableModel):
                 return format_size(item.total_size)
             if col == COL_STATUS:
                 return _status_text(item)
+            if col == COL_PRIORITY:
+                return PRIORITY_NAMES[item.priority]
             if col == COL_DOWN:
                 return format_speed(item.download_rate)
             if col == COL_UP:
@@ -189,6 +209,8 @@ class TorrentListModel(QAbstractTableModel):
                 return item.total_size
             if col == COL_STATUS:
                 return item.progress
+            if col == COL_PRIORITY:
+                return item.priority
             if col == COL_DOWN:
                 return item.download_rate
             if col == COL_UP:

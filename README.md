@@ -32,6 +32,8 @@ finished files there, never half-downloaded ones.
 - **Detailed log** of everything that happens (adds, progress, stalls, moves, errors, crashes)
   in `cli.log`.
 - **Light / dark theme** (or follow Windows) and **adjustable text size**.
+- **Download order and priority.** Move torrents up and down the list, and mark them high or low
+  priority.
 - Speed limits, max active downloads, connection limits, magnet links, drag and drop, resume
   after restart.
 - **Crash-safe resume.** After a crash or power loss, every torrent's files are re-checked on
@@ -147,9 +149,20 @@ pyinstaller --noconfirm build.spec      # -> dist/TorrentDownloader.app
 
 ### The list
 
-Right-click a torrent for **Pause**, **Resume**, **Force Recheck**, **Open Folder**,
+Right-click a torrent for **Pause**, **Resume**, **Force Recheck**, **Move to Top / Up / Down /
+Bottom**, **Priority**, **Open Folder**,
 **Remove (keep files)** and **Remove (delete files)**. The status column shows a progress bar and the state: Downloading,
 Seeding, Queued, Paused, Checking, Downloading metadata (magnet links), Moving.
+
+**Order:** torrents download in list order (the `#` column), as many at once as **max active
+downloads** allows. Move the selected ones with **Move Up** / **Move Down** on the toolbar,
+**Ctrl+Up** / **Ctrl+Down**, or the right-click menu. Torrents that are barely receiving anything
+don't count as active, so more than the maximum can be running.
+
+**Priority:** **High**, **Normal** (the default) or **Low**, from the toolbar or the right-click
+menu. High-priority torrents download first, then normal, then low, in list order within each.
+A torrent pauses while one of a higher priority is waiting in the queue, and continues by itself
+when none is. Order and priority are remembered.
 
 **Remove (delete files)** deletes only what that torrent downloaded. A file another torrent in
 the list maps to the same path is kept, and so is a folder another torrent will download into or
@@ -230,6 +243,7 @@ not next to the exe:
 | `settings.ini` | Your settings (see below) |
 | `cli.log` | The log. Over 10 MB it's renamed `cli.log.1` (one old copy is kept) and a new one starts. |
 | `completed.json` | Finished torrents: name, folder, files and sizes. Used to skip ones you already have. |
+| `queue.json` | The order of the list, and which torrents are high or low priority |
 | `resume_data\<hash>.fastresume` | One per torrent in the list, so downloads resume after a restart |
 | `resume_data\<hash>.dest` | Where a torrent in `_incomplete` will move when it's finished |
 | `running` | Exists while the app runs; a normal Quit deletes it. Still there at startup means the last run crashed, so every torrent is re-checked. |
@@ -302,6 +316,8 @@ history.
 | `CLEANUP` | Empty incomplete folders deleted |
 | `REMOVE` | Removed from the list (by you, or because it's complete) |
 | `PAUSE`, `RESUME` | Paused or resumed by you |
+| `QUEUE moved`, `PRIORITY` | Moved in the list, or priority changed, by you |
+| `HELD`, `RELEASED` | Paused because a higher-priority torrent is waiting, and back in the queue |
 | `ALREADY DOWNLOADED` | Skipped because you already have it |
 | `WATCH ...` | Watch folder started, stopped, file added, skipped or rejected |
 | `DELETE ...` | What "Remove (delete files)" deleted and kept |

@@ -5,7 +5,9 @@ from PyQt6.QtWidgets import (
 )
 from PyQt6.QtCore import Qt, QPoint, QSortFilterProxyModel, pyqtSignal
 from PyQt6.QtGui import QAction
-from app.models import TorrentItem, format_speed, COL_NAME, COL_STATUS, COL_NUM, SORT_ROLE
+from app.models import (
+    TorrentItem, format_speed, COL_NAME, COL_STATUS, COL_NUM, SORT_ROLE, PRIORITY_NAMES,
+)
 from ui.delegates import StatusBarDelegate
 
 
@@ -46,6 +48,22 @@ class MainWindow(QMainWindow):
         toolbar.addAction(self._act_pause)
         toolbar.addAction(self._act_resume)
         toolbar.addAction(self._act_remove)
+        toolbar.addSeparator()
+        self._act_up = QAction("Move Up", self)
+        self._act_up.setShortcut("Ctrl+Up")
+        self._act_up.setToolTip("Download the selected torrents earlier (Ctrl+Up)")
+        self._act_up.triggered.connect(lambda: self._move(self.selected_info_hashes(), "up"))
+        self._act_down = QAction("Move Down", self)
+        self._act_down.setShortcut("Ctrl+Down")
+        self._act_down.setToolTip("Download the selected torrents later (Ctrl+Down)")
+        self._act_down.triggered.connect(lambda: self._move(self.selected_info_hashes(), "down"))
+        self._act_priority = QAction("Priority", self)
+        self._act_priority.setToolTip("High, normal or low priority for the selected torrents. "
+                                      "Torrents pause while a higher-priority one is waiting.")
+        self._act_priority.triggered.connect(self._show_priority_menu)
+        toolbar.addAction(self._act_up)
+        toolbar.addAction(self._act_down)
+        toolbar.addAction(self._act_priority)
         toolbar.addSeparator()
         toolbar.addAction(self._act_watch)
         toolbar.addAction(self._act_settings)
@@ -218,6 +236,32 @@ class MainWindow(QMainWindow):
         for ih in hashes:
             self._engine.recheck_torrent(ih)
 
+    def _move(self, hashes, where: str):
+        if not hashes:
+            return
+        # The order only shows when the list is sorted by "#".
+        self._table.sortByColumn(COL_NUM, Qt.SortOrder.AscendingOrder)
+        self._engine.move_torrents(hashes, where)
+        self._table.scrollTo(self._table.currentIndex())
+
+    def _fill_priority_menu(self, menu: QMenu, hashes):
+        """High / Normal / Low, ticked where the torrents have it already."""
+        items = [self._source_model.item_by_hash(ih) for ih in hashes]
+        current = {i.priority for i in items if i}
+        for priority, name in PRIORITY_NAMES.items():
+            act = menu.addAction(name)
+            act.setCheckable(True)
+            act.setChecked(current == {priority})
+            act.setEnabled(bool(hashes))
+            act.triggered.connect(
+                lambda _=False, p=priority: self._engine.set_priority(hashes, p))
+
+    def _show_priority_menu(self):
+        menu = QMenu(self)
+        self._fill_priority_menu(menu, self.selected_info_hashes())
+        button = self._toolbar.widgetForAction(self._act_priority)
+        menu.exec(button.mapToGlobal(button.rect().bottomLeft()))
+
     def on_remove(self):
         hashes = self.selected_info_hashes()
         if not hashes:
@@ -251,6 +295,12 @@ class MainWindow(QMainWindow):
         menu.addAction("Pause", lambda: self._pause(hashes))
         menu.addAction("Resume", lambda: self._resume(hashes))
         menu.addAction("Force Recheck", lambda: self._recheck(hashes))
+        menu.addSeparator()
+        menu.addAction("Move to Top", lambda: self._move(hashes, "top"))
+        menu.addAction("Move Up", lambda: self._move(hashes, "up"))
+        menu.addAction("Move Down", lambda: self._move(hashes, "down"))
+        menu.addAction("Move to Bottom", lambda: self._move(hashes, "bottom"))
+        self._fill_priority_menu(menu.addMenu("Priority"), hashes)
         menu.addSeparator()
         open_act = menu.addAction("Open Folder", lambda: self._open_folder(hashes[0]))
         open_act.setEnabled(len(hashes) == 1)
