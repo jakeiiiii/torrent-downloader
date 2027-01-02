@@ -207,6 +207,19 @@ class MainWindow(QMainWindow):
             f"Active: {active}  |  Total: {len(items)}"
         )
 
+    def set_stopping(self):
+        """Quitting: nothing can be added or changed while downloads stop."""
+        self.centralWidget().setEnabled(False)
+        for toolbar in self.findChildren(QToolBar):
+            toolbar.setEnabled(False)
+        for action in self.findChildren(QAction):   # shortcuts too
+            action.setEnabled(False)
+        self.setAcceptDrops(False)
+        self.show_stopping("Stopping downloads...")
+
+    def show_stopping(self, text: str):
+        self._statusbar.showMessage(f"Quitting: {text}")
+
     def on_add_torrent(self):
         from ui.add_torrent_dialog import AddTorrentDialog
         dialog = AddTorrentDialog(self._settings.download_dir, self)

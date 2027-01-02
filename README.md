@@ -16,6 +16,10 @@ finished files there, never half-downloaded ones.
 
 - **System tray app.** Closing the window hides it to the tray; **Quit** in the tray menu exits.
   Notifications when torrents are added and finished.
+- **Clean quit.** Quit first stops every download, lets any finished one that's being moved get to
+  its folder, and saves everything; then the app closes by itself. That usually takes under a
+  second, but it waits longer if it has to (**Quit Now** in the tray menu skips the wait).
+  Downloads carry on at the next start.
 - **Only finished files in your download folder.** Unfinished downloads are kept in an
   `_incomplete` folder and moved into the download folder when they're done (can be turned off).
 - **Never overwrites.** If a finished download's name is already taken, it's saved as
@@ -302,6 +306,7 @@ history.
 | Event | When |
 |---|---|
 | `START`, `QUIT`, `SHUTDOWN` | App started (with version and exe path) and quit |
+| `STOPPING`, `STOPPED` | Quit was clicked: downloads being stopped, and each one once it has |
 | `SETTINGS`, `APPEARANCE` | Settings at startup and whenever they change |
 | `RESTORED` | Torrents reloaded from the last session |
 | `UNCLEAN SHUTDOWN` | The last run didn't quit normally; every torrent is re-checked |

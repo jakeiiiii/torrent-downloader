@@ -51,7 +51,6 @@ class TrayApp(QSystemTrayIcon):
         menu.addSeparator()
 
         self._act_quit = QAction("Quit", self)
-        self._act_quit.triggered.connect(self._app.quit)
         menu.addAction(self._act_quit)
 
         self.setContextMenu(menu)
@@ -73,6 +72,17 @@ class TrayApp(QSystemTrayIcon):
         self._act_watch.setChecked(watching)
         self._act_watch.blockSignals(False)
         self.setToolTip("Torrent Downloader" + (f"\nWatching: {folder}" if watching else ""))
+
+    def set_stopping(self):
+        """Quit was clicked; the app exits by itself once downloads stop."""
+        self._act_add.setEnabled(False)
+        self._act_watch.setEnabled(False)
+        self._act_quit.setText("Quit Now (don't wait)")
+        self.setToolTip("Torrent Downloader\nStopping downloads, then quitting...")
+
+    def notify_stopping(self, text: str):
+        self.showMessage("Quitting", f"{text}\nThe app closes by itself when that's done.",
+                         QSystemTrayIcon.MessageIcon.Information, 4000)
 
     def notify_added(self, names: list[str]):
         """Batch launches (e.g. 40 files from a launcher tool) arrive one

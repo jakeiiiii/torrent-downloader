@@ -102,6 +102,8 @@ def main():
         window.raise_()
         window.activateWindow()
 
+    quitting = []   # not empty once Quit was clicked
+
     def handle_request(request_items, show):
         """Add torrents silently (like BitTorrent with the add dialog off)."""
         added, errors = [], []
@@ -121,7 +123,7 @@ def main():
                 log(f"ERROR {label}: {e}")
         if added:
             tray.notify_added(added)
-        if show:
+        if show and not quitting:
             show_window()
         return {"added": len(added), "errors": errors}
 
@@ -173,7 +175,37 @@ def main():
     window._act_watch.toggled.connect(toggle_watch)
     tray._act_watch.toggled.connect(toggle_watch)
 
-    # Cleanup on quit
+    # Quit: stop every download first, and exit once they've all stopped and
+    # been saved. Clicking Quit again skips the wait.
+    from PyQt6.QtCore import QTimer
+    slow_quit = QTimer()
+    slow_quit.setSingleShot(True)
+    slow_quit.setInterval(2000)
+    waiting_for = [""]
+
+    def on_stopping(text: str):
+        waiting_for[0] = text
+        window.show_stopping(text)
+
+    def quit_app():
+        if quitting:
+            log("QUIT NOW (by you): not waiting any longer")
+            app.quit()
+            return
+        quitting.append(True)
+        log("QUIT (by you)")
+        watcher.stop()   # files dropped from now on wait for the next start
+        tray.set_stopping()
+        window.set_stopping()
+        slow_quit.start()
+        engine.stop_all()
+
+    slow_quit.timeout.connect(lambda: tray.notify_stopping(waiting_for[0]))
+    engine.stopping.connect(on_stopping)
+    engine.stopped.connect(app.quit)
+    tray._act_quit.triggered.connect(quit_app)
+
+    # Also covers exits that don't go through Quit (Windows signing out).
     app.aboutToQuit.connect(watcher.stop)
     app.aboutToQuit.connect(engine.shutdown)
 

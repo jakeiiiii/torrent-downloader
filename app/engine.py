@@ -15,7 +15,12 @@ _RESUME_FLAGS = (
     lt.save_resume_flags_t.flush_disk_cache
     | lt.save_resume_flags_t.save_info_dict
 )
-SHUTDOWN_SAVE_TIMEOUT_S = 10
+# Quit waits until it's safe; these only end a wait that's really stuck.
+STOP_TIMEOUT_S = 60        # for the downloads to stop, before saving anyway
+SAVE_TIMEOUT_S = 5 * 60    # e.g. a slow or sleeping disk
+SIGNOUT_TIMEOUT_S = 10     # for each, when Windows is signing out and won't wait
+QUIT_NOW_TIMEOUT_S = 3     # Quit Now: for saving, without waiting for the rest
+STOP_CHECK_MS = 50
 DELETE_RETRY_MS = 500
 DELETE_MAX_ATTEMPTS = 40   # ~20 s
 
@@ -127,6 +132,8 @@ class TorrentEngine(QObject):
     stats_updated = pyqtSignal(list)
     torrent_finished = pyqtSignal(str)  # emits torrent name
     already_downloaded = pyqtSignal(str, str)  # name, folder its files are in
+    stopping = pyqtSignal(str)   # what quitting is waiting for
+    stopped = pyqtSignal()       # everything stopped and saved: safe to exit
 
     def __init__(self, settings):
         super().__init__()
@@ -157,6 +164,15 @@ class TorrentEngine(QObject):
         self._tracker_errors_logged: set[tuple] = set()
         self._added_at: dict[str, float] = {}
         self._move_failed: set[str] = set()   # gave up; don't retry every second
+        # Quitting (see _begin_stop): "" -> "stopping" -> "saving" -> "done".
+        self._stop_phase = ""
+        self._stop_deadline = 0.0
+        self._save_timeout_s = SAVE_TIMEOUT_S
+        self._stop_waiting: set[str] = set()     # not stopped yet
+        self._saves_pending: dict[str, int] = {}  # resume data asked for, not written yet
+        self._stop_timer = QTimer(self)
+        self._stop_timer.setInterval(STOP_CHECK_MS)
+        self._stop_timer.timeout.connect(self._stop_tick)
 
         self._session = lt.session()
         self._configure_session()
@@ -295,33 +311,88 @@ class TorrentEngine(QObject):
         self._resume_timer.start(RESUME_SAVE_INTERVAL_MS)
         self._progress_timer.start(PROGRESS_LOG_MS)
 
-    def shutdown(self):
+    # --- quitting ---
+    def stop_all(self):
+        """Quit, step 1: stop every download the normal way while the window
+        keeps responding. Emits stopped once it's safe to exit."""
+        if not self._stop_phase:
+            self._begin_stop()
+            self._stop_timer.start()
+
+    def _begin_stop(self):
         self._log_progress()
-        log(f"SHUTDOWN: saving {len(self._handles)} torrent(s)")
         self._progress_timer.stop()
         self._poll_timer.stop()
         self._resume_timer.stop()
-        # Stop transfers first so the resume data we write is final, then
-        # block until libtorrent has delivered every requested save.
+        for ih, handle in self._handles.items():
+            if handle.is_valid() and not handle.status().paused:
+                self._stop_waiting.add(ih)
+        log(f"STOPPING {len(self._stop_waiting)} active torrent(s) before quitting"
+            + (f", and finishing {len(self._moving)} move(s)" if self._moving else ""))
+        self._stop_phase = "stopping"
+        self._stop_deadline = time.monotonic() + STOP_TIMEOUT_S
+        # Pauses the session, not each torrent, so none of them is saved as
+        # paused and they all carry on at the next start. Each one sends a
+        # torrent_paused_alert once its peers are disconnected and its data
+        # is handed to the disk.
         self._session.pause()
-        outstanding = self._save_all_resume_data(force=True)
-        deadline = time.monotonic() + SHUTDOWN_SAVE_TIMEOUT_S
-        while outstanding > 0:
-            remaining_ms = int((deadline - time.monotonic()) * 1000)
-            if remaining_ms <= 0:
-                break
-            if self._session.wait_for_alert(remaining_ms) is None:
-                break
-            outstanding -= self._process_alerts()
-        if outstanding > 0:
-            # Progress not fully saved: leave the marker so next start rechecks.
-            log(f"SHUTDOWN: {outstanding} torrent(s) not saved in time; "
-                "they will be rechecked next start")
+
+    def _stop_step(self, wait_for_moves: bool) -> str:
+        """Move quitting along. Returns what it's waiting for, "" when done."""
+        self._process_alerts()
+        now = time.monotonic()
+        if self._stop_phase == "stopping":
+            if self._stop_waiting and now < self._stop_deadline:
+                return f"Stopping {len(self._stop_waiting)} download(s)..."
+            if self._moving and (wait_for_moves or now < self._stop_deadline):
+                return f"Moving {len(self._moving)} finished download(s) to their folder..."
+            for ih in self._stop_waiting:
+                if ih in self._handles:
+                    log(f"STOPPING: no answer in time from {_tag(self._handles[ih])}")
+            # Nothing is transferring any more, so what's saved now is final.
+            log(f"SHUTDOWN: saving {len(self._handles)} torrent(s)")
+            self._stop_phase = "saving"
+            self._stop_deadline = now + self._save_timeout_s
+            self._save_all_resume_data(force=True)
+        if self._stop_phase == "saving":
+            unsaved = [ih for ih in self._handles if self._saves_pending.get(ih)]
+            if unsaved and now < self._stop_deadline:
+                return f"Saving {len(unsaved)} download(s)..."
+            if unsaved:
+                # Progress not fully saved: leave the marker so next start rechecks.
+                log(f"SHUTDOWN: {len(unsaved)} torrent(s) not saved in time; "
+                    "they will be rechecked next start")
+            else:
+                try:
+                    os.remove(self._running_marker())
+                except OSError:
+                    pass
+            self._stop_phase = "done"
+        return ""
+
+    def _stop_tick(self):
+        waiting_for = self._stop_step(wait_for_moves=True)
+        if waiting_for:
+            self.stopping.emit(waiting_for)
         else:
-            try:
-                os.remove(self._running_marker())
-            except OSError:
-                pass
+            self._stop_timer.stop()
+            self.stopped.emit()
+
+    def shutdown(self):
+        """Quit, step 2, as the app exits. Does step 1 here too if it was
+        skipped (Windows signing out) or cut short (Quit Now), without
+        waiting for long moves."""
+        self._stop_timer.stop()
+        if not self._stop_phase:
+            self._begin_stop()
+            self._save_timeout_s = SIGNOUT_TIMEOUT_S
+            self._stop_deadline = time.monotonic() + SIGNOUT_TIMEOUT_S
+        elif self._stop_phase != "done":   # Quit Now
+            self._save_timeout_s = QUIT_NOW_TIMEOUT_S
+            self._stop_deadline = time.monotonic() + (
+                0 if self._stop_phase == "stopping" else QUIT_NOW_TIMEOUT_S)
+        while self._stop_step(wait_for_moves=False):
+            self._session.wait_for_alert(STOP_CHECK_MS)
 
         # Finish any "Remove (delete files)" still waiting on a locked file.
         self._delete_timer.stop()
@@ -356,6 +427,8 @@ class TorrentEngine(QObject):
     def _add(self, params, save_path: str) -> str | None:
         """Returns the torrent's id, or None if it wasn't added because it was
         downloaded before and its files are still there."""
+        if self._stop_phase:
+            raise RuntimeError("the app is quitting")
         ih = params.ti.info_hashes() if params.ti is not None else params.info_hashes
         key = str(ih.get_best())
         if not any(_hash_key(h) == key for h in self._handles.values()):
@@ -403,7 +476,7 @@ class TorrentEngine(QObject):
         # Persist right away so a crash or quit before the next periodic
         # save doesn't lose the torrent. Magnets are saved again once
         # their metadata arrives (see _process_alerts).
-        handle.save_resume_data(_RESUME_FLAGS)
+        self._save_resume(handle)
         return info_hash
 
     def remove_torrent(self, info_hash: str, delete_files: bool = False, why: str = "by you"):
@@ -602,7 +675,7 @@ class TorrentEngine(QObject):
             # Leave auto-management first, otherwise the queue can resume it.
             handle.unset_flags(lt.torrent_flags.auto_managed)
             handle.pause()
-            handle.save_resume_data(_RESUME_FLAGS)
+            self._save_resume(handle)
 
     def resume_torrent(self, info_hash: str):
         handle = self._handles.get(info_hash)
@@ -615,7 +688,7 @@ class TorrentEngine(QObject):
             handle.set_flags(lt.torrent_flags.auto_managed)
             handle.resume()
             self._enforce_queue_limit()
-            handle.save_resume_data(_RESUME_FLAGS)
+            self._save_resume(handle)
 
     # --- download order and priority ---
     def move_torrents(self, info_hashes: list[str], where: str):
@@ -733,7 +806,7 @@ class TorrentEngine(QObject):
                 self._held.discard(ih)
                 # Back in the queue; libtorrent starts it when there's room.
                 self._handles[ih].set_flags(lt.torrent_flags.auto_managed)
-                self._handles[ih].save_resume_data(_RESUME_FLAGS)
+                self._save_resume(self._handles[ih])
                 log(f"RELEASED (back in the queue): {_tag(self._handles[ih])}")
 
     def recheck_torrent(self, info_hash: str):
@@ -778,7 +851,7 @@ class TorrentEngine(QObject):
         log(f"RECHECKED: {_tag(handle)} {st.progress * 100:.1f}% verified "
             f"({st.num_pieces} of {total} pieces OK, {total - st.num_pieces} to download again), "
             f"now {self._state_name(handle, st)}")
-        handle.save_resume_data(_RESUME_FLAGS)
+        self._save_resume(handle)
 
     def apply_settings(self):
         log(f"SETTINGS applied: {self._settings_summary()}")
@@ -948,16 +1021,24 @@ class TorrentEngine(QObject):
 
         self.stats_updated.emit(items)
 
-    def _process_alerts(self) -> int:
-        """Handle pending alerts. Returns how many resume-data requests
-        completed (written or failed), so shutdown can count them down."""
-        completed = 0
+    def _save_resume(self, handle):
+        """Ask for resume data; _process_alerts writes it when it arrives."""
+        handle.save_resume_data(_RESUME_FLAGS)
+        ih = str(handle.info_hash())
+        self._saves_pending[ih] = self._saves_pending.get(ih, 0) + 1
+
+    def _save_answered(self, info_hash: str):
+        left = self._saves_pending.pop(info_hash, 0) - 1
+        if left > 0:
+            self._saves_pending[info_hash] = left
+
+    def _process_alerts(self):
         for alert in self._session.pop_alerts():
             if isinstance(alert, lt.save_resume_data_alert):
-                completed += 1
                 info_hash = str(alert.handle.info_hash())
                 # A save can land after the torrent was removed; don't resurrect it.
                 if info_hash not in self._handles:
+                    self._save_answered(info_hash)
                     continue
                 params = alert.params
                 if info_hash in self._held:
@@ -971,12 +1052,19 @@ class TorrentEngine(QObject):
                 with open(tmp_path, "wb") as f:
                     f.write(data)
                 os.replace(tmp_path, path)
+                self._save_answered(info_hash)   # only once it's on disk
             elif isinstance(alert, lt.save_resume_data_failed_alert):
-                completed += 1
+                self._save_answered(str(alert.handle.info_hash()))
                 log(f"ERROR saving resume data: {_tag(alert.handle)}: {alert.message()}")
+            elif isinstance(alert, lt.torrent_paused_alert):
+                info_hash = str(alert.handle.info_hash())
+                if info_hash in self._stop_waiting:   # quitting
+                    self._stop_waiting.discard(info_hash)
+                    log(f"STOPPED: {_tag(alert.handle)} at "
+                        f"{alert.handle.status().progress * 100:.1f}%")
             elif isinstance(alert, lt.metadata_received_alert):
                 # Magnet now has its info dict; persist it.
-                alert.handle.save_resume_data(_RESUME_FLAGS)
+                self._save_resume(alert.handle)
                 ti = alert.handle.torrent_file()
                 log(f"METADATA received: {_tag(alert.handle)}, "
                     f"{_mb(ti.total_size()) if ti else '?'}, {ti.num_files() if ti else '?'} file(s)")
@@ -1025,22 +1113,17 @@ class TorrentEngine(QObject):
                     log(f"MOVED: {_tag(alert.handle)} from {alert.old_path()} -> {alert.storage_path()}")
                     if _is_own_subfolder(alert.old_path(), alert.handle):
                         self._rmdir_when_empty(alert.old_path())
-                    alert.handle.save_resume_data(_RESUME_FLAGS)
+                    self._save_resume(alert.handle)
             elif isinstance(alert, lt.storage_moved_failed_alert):
                 info_hash = str(alert.handle.info_hash())
                 if info_hash in self._moving:
                     self._move_failed_or_retry(
                         info_hash, alert.handle.status().name, alert.message())
-        return completed
 
-    def _save_all_resume_data(self, force: bool = False) -> int:
-        """Request resume data; returns the number of requests issued."""
-        requested = 0
+    def _save_all_resume_data(self, force: bool = False):
         for handle in self._handles.values():
             if handle.is_valid() and (force or handle.need_save_resume_data()):
-                handle.save_resume_data(_RESUME_FLAGS)
-                requested += 1
-        return requested
+                self._save_resume(handle)
 
     def _restore_resume_data(self, recheck: bool = False):
         """recheck: forget which pieces the saved progress says are done, so
