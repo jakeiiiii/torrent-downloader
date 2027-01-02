@@ -18,6 +18,8 @@ class TrayApp(QSystemTrayIcon):
         self._main_window = main_window
         self._engine = engine
         self._app = app
+        self._all_stopped = False
+        self._watching = ""   # folder being watched
 
         self._setup_icon()
         self._build_menu()
@@ -43,6 +45,11 @@ class TrayApp(QSystemTrayIcon):
 
         self._act_add = QAction("Add Torrent...", self)
         menu.addAction(self._act_add)
+
+        self._act_stop_all = QAction("Stop All Downloads", self)
+        self._act_stop_all.triggered.connect(
+            lambda: self._engine.set_all_stopped(not self._all_stopped))
+        menu.addAction(self._act_stop_all)
 
         self._act_watch = QAction("Watch Folder", self)
         self._act_watch.setCheckable(True)
@@ -71,12 +78,24 @@ class TrayApp(QSystemTrayIcon):
         self._act_watch.blockSignals(True)
         self._act_watch.setChecked(watching)
         self._act_watch.blockSignals(False)
-        self.setToolTip("Torrent Downloader" + (f"\nWatching: {folder}" if watching else ""))
+        self._watching = folder if watching else ""
+        self._update_tooltip()
+
+    def set_all_stopped(self, stopped: bool):
+        self._all_stopped = stopped
+        self._act_stop_all.setText("Start All Downloads" if stopped else "Stop All Downloads")
+        self._update_tooltip()
+
+    def _update_tooltip(self):
+        self.setToolTip("Torrent Downloader"
+                        + ("\nAll downloads stopped" if self._all_stopped else "")
+                        + (f"\nWatching: {self._watching}" if self._watching else ""))
 
     def set_stopping(self):
         """Quit was clicked; the app exits by itself once downloads stop."""
         self._act_add.setEnabled(False)
         self._act_watch.setEnabled(False)
+        self._act_stop_all.setEnabled(False)
         self._act_quit.setText("Quit Now (don't wait)")
         self.setToolTip("Torrent Downloader\nStopping downloads, then quitting...")
 

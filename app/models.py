@@ -16,7 +16,7 @@ class TorrentItem:
     num_peers: int
     total_size: int          # bytes
     downloaded: int          # bytes
-    state: str               # "downloading", "seeding", "paused", "checking", "queued", "metadata"
+    state: str               # "downloading", "seeding", "paused", "checking", "queued", "metadata", "stopped"
     eta_seconds: int         # -1 if unknown
     save_path: str
     priority: int = PRIORITY_NORMAL
@@ -62,6 +62,8 @@ def _status_text(item: TorrentItem) -> str:
         return "Seeding"
     if state == "paused":
         return f"Paused {pct}" if item.progress < 1.0 else "Paused"
+    if state == "stopped":
+        return "Stopped"
     if state == "queued":
         return f"Queued {pct}" if item.progress < 1.0 else "Queued"
     if state == "checking":

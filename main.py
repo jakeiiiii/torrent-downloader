@@ -84,6 +84,8 @@ def main():
     # Wire signals
     engine.stats_updated.connect(model.refresh)
     engine.stats_updated.connect(window.update_statusbar)
+    engine.all_stopped_changed.connect(window.set_all_stopped)
+    engine.all_stopped_changed.connect(tray.set_all_stopped)
     engine.torrent_finished.connect(tray.notify_finished)
     engine.already_downloaded.connect(tray.notify_already_downloaded)
 

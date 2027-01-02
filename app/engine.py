@@ -132,6 +132,7 @@ class TorrentEngine(QObject):
     stats_updated = pyqtSignal(list)
     torrent_finished = pyqtSignal(str)  # emits torrent name
     already_downloaded = pyqtSignal(str, str)  # name, folder its files are in
+    all_stopped_changed = pyqtSignal(bool)   # Stop All / Start All
     stopping = pyqtSignal(str)   # what quitting is waiting for
     stopped = pyqtSignal()       # everything stopped and saved: safe to exit
 
@@ -164,6 +165,7 @@ class TorrentEngine(QObject):
         self._tracker_errors_logged: set[tuple] = set()
         self._added_at: dict[str, float] = {}
         self._move_failed: set[str] = set()   # gave up; don't retry every second
+        self._all_stopped = False   # Stop All is on
         # Quitting (see _begin_stop): "" -> "stopping" -> "saving" -> "done".
         self._stop_phase = ""
         self._stop_deadline = 0.0
@@ -304,12 +306,43 @@ class TorrentEngine(QObject):
         if unclean:
             log("UNCLEAN SHUTDOWN last time (crash, power loss or killed): "
                 "rechecking every torrent's files")
+        if self._settings.all_stopped:
+            # Before restoring, so nothing gets to start.
+            self._session.pause()
+            self._all_stopped = True
+            log("ALL STOPPED since last time: nothing downloads until Start All")
+            self.all_stopped_changed.emit(True)
         self._restore_resume_data(recheck=unclean)
         # Left empty by an older version, or by a crash before cleanup.
         _remove_incomplete_if_empty(os.path.join(self._settings.download_dir, INCOMPLETE_SUBDIR))
         self._poll_timer.start(POLL_INTERVAL_MS)
         self._resume_timer.start(RESUME_SAVE_INTERVAL_MS)
         self._progress_timer.start(PROGRESS_LOG_MS)
+
+    # --- Stop All / Start All ---
+    def _active(self) -> set[str]:
+        """Torrents not paused or queued. Only right while the session isn't
+        paused: status().paused is the torrent's own flag."""
+        return {ih for ih, h in self._handles.items()
+                if h.is_valid() and not h.status().paused}
+
+    def set_all_stopped(self, stopped: bool):
+        """Stop every transfer while the app keeps running, or start them
+        again. Remembered across restarts. Pauses the session, so torrents
+        the user paused one by one are still paused after Start All."""
+        if self._stop_phase or stopped == self._all_stopped:
+            return
+        self._all_stopped = self._settings.all_stopped = stopped
+        if stopped:
+            self._stop_waiting = self._active()
+            log(f"STOP ALL (by you): stopping {len(self._stop_waiting)} active torrent(s)")
+            self._session.pause()   # each answers with torrent_paused_alert
+        else:
+            log("START ALL (by you)")
+            self._stop_waiting.clear()
+            self._session.resume()
+        self.all_stopped_changed.emit(stopped)
+        self._poll()   # show it right away
 
     # --- quitting ---
     def stop_all(self):
@@ -324,9 +357,9 @@ class TorrentEngine(QObject):
         self._progress_timer.stop()
         self._poll_timer.stop()
         self._resume_timer.stop()
-        for ih, handle in self._handles.items():
-            if handle.is_valid() and not handle.status().paused:
-                self._stop_waiting.add(ih)
+        if not self._all_stopped:
+            self._stop_waiting = self._active()
+        # else: stopped already, apart from any that haven't answered yet
         log(f"STOPPING {len(self._stop_waiting)} active torrent(s) before quitting"
             + (f", and finishing {len(self._moving)} move(s)" if self._moving else ""))
         self._stop_phase = "stopping"
@@ -775,6 +808,10 @@ class TorrentEngine(QObject):
             for ih in wanted:
                 self._handles[ih].queue_position_bottom()
 
+        if self._all_stopped:   # all paused, which isn't waiting in the queue
+            self._waiting_since.clear()
+            return
+
         downloading = (lt.torrent_status.states.downloading,
                        lt.torrent_status.states.downloading_metadata)
 
@@ -914,6 +951,8 @@ class TorrentEngine(QObject):
             return "queued (held)"
         if not handle.flags() & lt.torrent_flags.auto_managed and handle.flags() & lt.torrent_flags.paused:
             return "paused"
+        if self._all_stopped:
+            return "stopped"
         if st.paused and st.state == lt.torrent_status.states.downloading:
             return "queued"
         return _STATE_MAP.get(st.state, "unknown")
@@ -951,6 +990,9 @@ class TorrentEngine(QObject):
             if info_hash in self._held and state_str == "paused":
                 state_str = "queued"
 
+            if self._all_stopped and state_str != "paused":
+                state_str = "stopped"
+
             if info_hash in self._moving:
                 state_str = "moving"
 
@@ -959,7 +1001,8 @@ class TorrentEngine(QObject):
 
             total_size = status.total_wanted
             downloaded = status.total_wanted_done
-            dl_rate = status.download_rate
+            # While stopped, libtorrent's own numbers lag behind.
+            dl_rate = 0 if self._all_stopped else status.download_rate
             eta = -1
             if dl_rate > 0 and total_size > 0:
                 remaining = total_size - downloaded
@@ -970,7 +1013,7 @@ class TorrentEngine(QObject):
                 name=name,
                 progress=status.progress,
                 download_rate=dl_rate,
-                upload_rate=status.upload_rate,
+                upload_rate=0 if self._all_stopped else status.upload_rate,
                 num_seeds=status.num_seeds,
                 num_peers=status.num_peers,
                 total_size=total_size,
@@ -1058,10 +1101,12 @@ class TorrentEngine(QObject):
                 log(f"ERROR saving resume data: {_tag(alert.handle)}: {alert.message()}")
             elif isinstance(alert, lt.torrent_paused_alert):
                 info_hash = str(alert.handle.info_hash())
-                if info_hash in self._stop_waiting:   # quitting
+                if info_hash in self._stop_waiting:   # Stop All, or quitting
                     self._stop_waiting.discard(info_hash)
                     log(f"STOPPED: {_tag(alert.handle)} at "
                         f"{alert.handle.status().progress * 100:.1f}%")
+                    if not self._stop_phase:   # quitting saves them all itself
+                        self._save_resume(alert.handle)
             elif isinstance(alert, lt.metadata_received_alert):
                 # Magnet now has its info dict; persist it.
                 self._save_resume(alert.handle)

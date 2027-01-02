@@ -217,6 +217,15 @@ class SettingsManager:
     def watch_folder_enabled(self, value: bool):
         self._settings.setValue("watch_folder_enabled", value)
 
+    # --- Stop All ---
+    @property
+    def all_stopped(self) -> bool:
+        return self._settings.value("all_stopped", False, type=bool)
+
+    @all_stopped.setter
+    def all_stopped(self, value: bool):
+        self._settings.setValue("all_stopped", value)
+
     # --- incomplete downloads folder ---
     @property
     def incomplete_dir(self) -> str:

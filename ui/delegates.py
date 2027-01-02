@@ -8,6 +8,7 @@ _STATE_COLORS = {
     "downloading": (QColor(80, 140, 210), QColor(50, 110, 180)),   # blue gradient
     "seeding":     (QColor(80, 180, 80),  QColor(50, 150, 50)),    # green gradient
     "paused":      (QColor(180, 180, 180), QColor(150, 150, 150)), # gray gradient
+    "stopped":     (QColor(180, 180, 180), QColor(150, 150, 150)), # gray gradient
     "queued":      (QColor(200, 180, 100), QColor(170, 150, 70)),  # amber gradient
     "checking":    (QColor(180, 140, 200), QColor(150, 110, 170)), # purple gradient
     "metadata":    (QColor(180, 140, 200), QColor(150, 110, 170)), # purple gradient

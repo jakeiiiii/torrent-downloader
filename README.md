@@ -16,6 +16,9 @@ finished files there, never half-downloaded ones.
 
 - **System tray app.** Closing the window hides it to the tray; **Quit** in the tray menu exits.
   Notifications when torrents are added and finished.
+- **Stop All / Start All** (toolbar and tray menu) stops every download and upload without closing
+  the app, and starts them again. It stays stopped after a restart, until you click Start All.
+  Torrents you paused one by one stay paused.
 - **Clean quit.** Quit first stops every download, lets any finished one that's being moved get to
   its folder, and saves everything; then the app closes by itself. That usually takes under a
   second, but it waits longer if it has to (**Quit Now** in the tray menu skips the wait).
@@ -156,7 +159,7 @@ pyinstaller --noconfirm build.spec      # -> dist/TorrentDownloader.app
 Right-click a torrent for **Pause**, **Resume**, **Force Recheck**, **Move to Top / Up / Down /
 Bottom**, **Priority**, **Open Folder**,
 **Remove (keep files)** and **Remove (delete files)**. The status column shows a progress bar and the state: Downloading,
-Seeding, Queued, Paused, Checking, Downloading metadata (magnet links), Moving.
+Seeding, Queued, Paused, Stopped (by Stop All), Checking, Downloading metadata (magnet links), Moving.
 
 **Order:** torrents download in list order (the `#` column), as many at once as **max active
 downloads** allows. Move the selected ones with **Move Up** / **Move Down** on the toolbar,
@@ -283,6 +286,7 @@ theme=dark
 | `connections_per_torrent` | `200` | Connections per torrent. |
 | `remove_on_complete` | `false` | Remove finished torrents from the list (files kept) instead of seeding. Turning it on also removes ones already seeding. |
 | `watch_folder` | *(empty)* | Folder to add `.torrent` files from. |
+| `all_stopped` | `false` | Whether Stop All is on. Toggled from the toolbar and tray menu. |
 | `watch_folder_enabled` | `false` | Whether the watch folder is on. Also toggled from the tray menu and toolbar. |
 | `start_minimized` | `false` | Start in the tray without showing the window. |
 | `theme` | `system` | `system` (follow Windows), `light` or `dark`. |
@@ -306,7 +310,8 @@ history.
 | Event | When |
 |---|---|
 | `START`, `QUIT`, `SHUTDOWN` | App started (with version and exe path) and quit |
-| `STOPPING`, `STOPPED` | Quit was clicked: downloads being stopped, and each one once it has |
+| `STOP ALL`, `START ALL`, `ALL STOPPED` | All downloads stopped or started by you; still stopped at startup |
+| `STOPPING`, `STOPPED` | Quit was clicked; and each download once it has stopped (also after `STOP ALL`) |
 | `SETTINGS`, `APPEARANCE` | Settings at startup and whenever they change |
 | `RESTORED` | Torrents reloaded from the last session |
 | `UNCLEAN SHUTDOWN` | The last run didn't quit normally; every torrent is re-checked |

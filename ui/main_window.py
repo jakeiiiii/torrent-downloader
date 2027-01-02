@@ -19,6 +19,7 @@ class MainWindow(QMainWindow):
         self._engine = engine
         self._settings = settings
         self._appearance = None   # set_appearance()
+        self._all_stopped = False
 
         self.setWindowTitle("Torrent Downloader")
         self.setMinimumSize(900, 500)
@@ -26,6 +27,7 @@ class MainWindow(QMainWindow):
         self._build_toolbar()
         self._build_table()
         self._build_statusbar()
+        self.set_all_stopped(False)
 
         self.setAcceptDrops(True)
 
@@ -43,8 +45,13 @@ class MainWindow(QMainWindow):
         self._act_watch.setCheckable(True)
         self._act_watch.setToolTip("Start/stop adding .torrent files from the watch folder")
 
+        self._act_stop_all = QAction("Stop All", self)
+        self._act_stop_all.triggered.connect(
+            lambda: self._engine.set_all_stopped(not self._all_stopped))
+
         toolbar.addAction(self._act_add)
         toolbar.addSeparator()
+        toolbar.addAction(self._act_stop_all)
         toolbar.addAction(self._act_pause)
         toolbar.addAction(self._act_resume)
         toolbar.addAction(self._act_remove)
@@ -156,6 +163,14 @@ class MainWindow(QMainWindow):
         self._watch_label = QLabel("Watch folder: off")
         self._statusbar.addPermanentWidget(self._watch_label)
 
+    def set_all_stopped(self, stopped: bool):
+        """One button: Stop All, or Start All while everything is stopped."""
+        self._all_stopped = stopped
+        self._act_stop_all.setText("Start All" if stopped else "Stop All")
+        self._act_stop_all.setToolTip(
+            "Start the downloads again. Ones you paused yourself stay paused." if stopped else
+            "Stop every download and upload, without closing the app")
+
     def set_watch_state(self, watching: bool, folder: str):
         """Keep the toolbar toggle and status label in sync with the watcher."""
         self._act_watch.blockSignals(True)
@@ -202,8 +217,9 @@ class MainWindow(QMainWindow):
         total_dl = sum(i.download_rate for i in items)
         total_ul = sum(i.upload_rate for i in items)
         active = sum(1 for i in items if i.state == "downloading")
+        stopped = "All downloads stopped (click Start All to continue)  |  " if self._all_stopped else ""
         self._statusbar.showMessage(
-            f"D: {format_speed(total_dl)}  |  U: {format_speed(total_ul)}  |  "
+            f"{stopped}D: {format_speed(total_dl)}  |  U: {format_speed(total_ul)}  |  "
             f"Active: {active}  |  Total: {len(items)}"
         )
 
